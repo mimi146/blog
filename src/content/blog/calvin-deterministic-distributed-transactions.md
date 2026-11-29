@@ -8,7 +8,7 @@ draft: false
 
 [Raft](https://mimi146.github.io/blog/posts/raft-understandable-consensus/) agrees on a log, entry by entry. [Spanner](https://mimi146.github.io/blog/posts/spanner-truetime-external-consistency/) takes locks, runs two-phase commit over Paxos and waits out clock uncertainty before releasing them. [FoundationDB](https://mimi146.github.io/blog/posts/foundationdb-unbundled-transactions/) lets transactions run optimistically and has Resolvers abort the ones that conflict. Calvin does something else. It agrees on the order of transactions *before* anyone takes a lock, then has every node and every replica execute that order deterministically. Once the order is fixed, a transaction can’t be aborted by a crash or a deadlock, so there’s nothing left for two-phase commit to do.
 
-The design is described in [Calvin: Fast Distributed Transactions for Partitioned Database Systems](https://cs.yale.edu/homes/thomson/publications/calvin-sigmod12.pdf) by Alexander Thomson, Thaddeus Diamond, Shu-Chun Weng, Kun Ren, Philip Shao and Daniel Abadi (SIGMOD ’12), cited here as **[Calvin]**. Section numbers refer to it. Later context comes from the authors’ VLDB 2010 paper [The Case for Determinism in Database Systems](https://www.cs.umd.edu/~abadi/papers/determinism-vldb10.pdf) (**[Det10]**) and three posts by Daniel Abadi. Abadi is a Calvin author and was an advisor at FaunaDB, so read those posts as informed advocacy. Paragraphs marked **My take** are my own analysis.
+The design is described in [Calvin: Fast Distributed Transactions for Partitioned Database Systems](https://cs.yale.edu/homes/thomson/publications/calvin-sigmod12.pdf) by Alexander Thomson, Thaddeus Diamond, Shu-Chun Weng, Kun Ren, Philip Shao and Daniel J. Abadi (SIGMOD ’12), cited here as **[Calvin]**. Section numbers refer to it. Later context comes from the authors’ VLDB 2010 paper [The Case for Determinism in Database Systems](https://www.cs.umd.edu/~abadi/papers/determinism-vldb10.pdf) (**[Det10]**) and three posts by Daniel Abadi. Abadi is a Calvin author and was an advisor at FaunaDB, so read those posts as informed advocacy. Paragraphs marked **My take** are my own analysis.
 
 ## The problem: locks held across network round trips
 
@@ -80,16 +80,12 @@ Once a transaction holds its locks, a worker runs it in five phases (§3.2):
 %%{init: {"flowchart": {"nodeSpacing": 12, "padding": 6, "diagramPadding": 4}}}%%
 flowchart TB
     accTitle: One transaction across two active nodes and one passive node
-    accDescr: A transfer reads A on node 1, B on node 2 and a flag F on node 3. Each node reads its own record. Node 3 sends F to nodes 1 and 2 and stops. Nodes 1 and 2 swap A and B. Each then runs the same check on the same values and writes only its own record, so they reach the same decision without a commit vote.
-    T(["move 10 from A to B"]) --> P1["node 1 reads A"]
-    T --> P2["node 2 reads B"]
-    T --> P3["node 3 reads F"]
-    P3 -->|"send F"| X["nodes 1 and 2 swap A, B"]
-    P1 --> X
-    P2 --> X
-    X --> D["same check, same values"]
-    D --> W1["node 1 writes A"]
-    D --> W2["node 2 writes B"]
+    accDescr: A transfer reads A on node 1, B on node 2 and a flag F on node 3. Each node reads only its own record. Node 3 sends F to nodes 1 and 2 and stops. Nodes 1 and 2 send each other the values of A and B. Each then runs the same check on the same values and writes only its own record, so they reach the same decision without a commit vote.
+    T(["move 10 from A to B"]) --> R["each node reads its own record"]
+    R --> S["node 3 sends F to nodes 1 and 2"]
+    S --> E["nodes 1 and 2 send each other A, B"]
+    E --> D["both run the same check"]
+    D --> W["each writes only its own record"]
 ```
 
 This is where two-phase commit goes away. A participant can’t crash its way out (a replica or a replay finishes the work), can’t deadlock, and any logic-based abort is computed from values every active participant already has. Abadi’s 2019 post [It’s time to move on from two phase commit](https://dbmsmusings.blogspot.com/2019/01/its-time-to-move-on-from-two-phase.html) generalizes it: rewrite `ABORT` as an `if` every worker evaluates on the same values, and “the need for a commit protocol has been totally eliminated.”
@@ -114,7 +110,7 @@ All experiments ran on EC2 High-CPU Extra-Large instances (§6):
 
 - **TPC-C, New Order only** (Figure 4). With 10 warehouses per node and about 10% of orders crossing machines, Calvin reached about 5,000 transactions/s per node beyond 10 nodes, scaling linearly. That’s “nearly half a million TPC-C transactions per second on a 100 node cluster.” The record holder at the time ran 504,161 New Orders/s on much bigger hardware (§6.1).
 - **Scaling** (Figure 5). Per-node throughput drops from one machine to two, because of the CPU cost of multipartition work. It keeps sagging as nodes are added, because of *execution progress skew*: one lagging node holds up everyone waiting for its reads (§6.2).
-- **High contention vs a 2PC model** (Figure 6). On 100% multipartition workloads, Calvin slowed down about 5× to 7× at low contention, from 27,000 to about 5,000 or 4,000 transactions/s per machine. A model of a 2PC system holding locks about 8 ms longer slowed down “significantly more” at high contention. The authors call the model “a strong lower bound” on a real 2PC system’s slowdown (§6.3).
+- **High contention vs a 2PC model** (Figure 6). On 100% multipartition workloads, Calvin slowed down about 5× to 7× at low contention, from 27,000 to about 5,000 or 4,000 transactions/s per machine. A simple model of a 2PC system, in which each distributed transaction holds its locks for about 8 ms (the two-phase commit latency alone), slowed down “significantly more” at high contention. The authors call the model “a strong lower bound” on a real 2PC system’s slowdown (§6.3).
 
 ## Calvin vs Raft, Spanner and FoundationDB
 
