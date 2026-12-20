@@ -8,7 +8,7 @@ draft: false
 
 Stream processing looks simple until two things happen at once: events arrive out of order from across the globe, and worker machines crash mid-computation. In 2013, Google published [MillWheel: Fault-Tolerant Stream Processing at Internet Scale](https://www.vldb.org/pvldb/vol6/p1033-akidau.pdf) (Akidau et al., VLDB ’13), describing the engine behind Google’s Zeitgeist trend detector, Ads dashboards, billing pipelines, and Street View image processing.
 
-If you have read how [Kafka achieves exactly-once semantics](https://mimi146.github.io/blog/posts/kafka-exactly-once-semantics/) with partitioned logs and broker-side transactions, MillWheel is the fascinating architectural mirror image. Instead of tying state to append-only logs and per-partition sequence numbers, MillWheel builds exactly-once execution over point-to-point RPC streams, per-key atomic rows in Bigtable or [Spanner](https://mimi146.github.io/blog/posts/spanner-truetime-external-consistency/), a global event-time watermark authority, and sequencer tokens that fence zombies to protect in-memory caches.
+If you have read how [Kafka achieves exactly-once semantics](/posts/kafka-exactly-once-semantics/) with partitioned logs and broker-side transactions, MillWheel is the fascinating architectural mirror image. Instead of tying state to append-only logs and per-partition sequence numbers, MillWheel builds exactly-once execution over point-to-point RPC streams, per-key atomic rows in Bigtable or [Spanner](/posts/spanner-truetime-external-consistency/), a global event-time watermark authority, and sequencer tokens that fence zombies to protect in-memory caches.
 
 ## The problem: spikes, dips, and out-of-order streams
 
@@ -64,7 +64,7 @@ flowchart TB
 
 **Why strong productions are required.** Imagine a computation that aggregates by wall time, emits a window count downstream, and crashes *before* saving state. On restart, another record arrives before it re-emits the window—producing a bit-wise different record for the same logical window. Checkpointing the produced record atomically with state guarantees that crash recovery replays the exact persisted bytes with the exact same record ID.
 
-**Why a Bloom filter sits in front of storage.** Because records arrive out of order, MillWheel cannot use compact contiguous sequence numbers like Kafka’s idempotent producer. Instead, an in-memory Bloom filter gives a zero-read fast path for records provably never seen before; only a filter hit falls through to a backing-store lookup. Record IDs are garbage collected once senders have finished retrying—within a few minutes for internal streams, or after a slack of a few hours for external injectors that deliver late data.
+**Why a Bloom filter sits in front of storage.** Because records arrive out of order, MillWheel cannot use compact contiguous sequence numbers like Kafka’s idempotent producer. Instead, an in-memory Bloom filter gives a zero-read fast path for records provably never seen before; only a filter hit falls through to a backing-store lookup. Record IDs are garbage collected once senders have finished retrying—generally within a few minutes of production time, or after a slack of a few hours for injectors that frequently deliver late data.
 
 **Weak productions and straggler checkpointing.** For already-idempotent stages (like stateless filters), users can disable strong productions and broadcast downstream optimistically before persisting state. The catch is that consecutive stages become latency-coupled while waiting for downstream ACKs: with a 1% per-minute machine failure rate, a 5-stage pipeline has nearly a 5% chance per minute of stalling on a failure. MillWheel solves this with *selective straggler checkpointing*: if a downstream stage is slow to ACK (e.g., after 1 second), the intermediate stage checkpoints just that straggler and ACKs upstream immediately.
 
@@ -87,7 +87,7 @@ The paper highlights a subtle failure mode (Figure 12) that explains why seriali
 ```mermaid
 %%{init: {"sequence": {"width": 75, "actorMargin": 14, "wrap": true, "diagramMarginX": 20}}}%%
 sequenceDiagram
-    accTitle: Zombie writer soft-state corruption vs sequencer token fencing
+    accTitle: Sequencer token fencing of a zombie writer
     accDescr: Without sequencer fencing, zombie worker B has a delayed timer transaction that commits after new worker B-prime completes its startup scan of pending timers, leaving B-prime's in-memory timer heap permanently missing that timer. With MillWheel sequencer tokens, B-prime invalidates sequence 41 before scanning, so the storage mediator rejects B's delayed write and upstream retries safely to B-prime.
 
     participant B as Zombie B<br/>(seq=41)
@@ -112,7 +112,7 @@ The VLDB ’13 evaluation quantifies the real cost of MillWheel’s guarantees:
 - **Latency cost of exactness:** on a 200-CPU many-to-many shuffle (worst-case record delivery), disabling strong productions and EOS gave **3.6 ms** median and **30 ms** p95 latency. Enabling both raised median latency to **33.7 ms** (~9.4×) and p95 to **93.8 ms** (~3.1×).
 - **Scaling:** scaling the same stage from **20 CPUs to 2,000 CPUs** with proportional load kept median latency roughly flat, while p99 degraded with cluster size but remained on the order of **100 ms**.
 - **Watermark lag:** in a 3-stage pipeline on 200 CPUs, mean lag was **1,795 ms** at stage 1, **1,954 ms** at stage 2, and **2,081 ms** at stage 3—adding **under 200 ms per stage**.
-- **Framework-level caching:** buffering records until a watermark closes a window is actively hostile to Bigtable’s LRU cache (the most recently written row is the *least* likely to be read soon). Adding a workload-aware framework cache linearly reduced combined worker-plus-storage CPU up to **550 MB**, cutting total CPU usage by **2×**.
+- **Framework-level caching:** buffering records until a watermark closes a window is actively hostile to Bigtable’s LRU cache (the most recently written row is the *least* likely to be read soon). Adding a workload-aware framework cache linearly reduced combined worker-plus-storage CPU up to **550 MB**, halving total CPU usage.
 
 The authors are equally candid about what breaks in production:
 
@@ -136,6 +136,6 @@ Where would you use strong vs. weak productions, how would you compute watermark
 ## Sources
 
 - Tyler Akidau et al., [MillWheel: Fault-Tolerant Stream Processing at Internet Scale](https://www.vldb.org/pvldb/vol6/p1033-akidau.pdf), *PVLDB* Vol. 6, No. 11, pp. 1033–1044, 2013 ([Google Research page](https://research.google/pubs/millwheel-fault-tolerant-stream-processing-at-internet-scale/)).
-- Follow-up model: Tyler Akidau et al., [The Dataflow Model](https://www.vldb.org/pvldb/vol8/p1792-akidau.pdf), *PVLDB* Vol. 8, No. 12, 2015.
+- Follow-up model: Tyler Akidau et al., [The Dataflow Model](https://www.vldb.org/pvldb/vol8/p1792-Akidau.pdf), *PVLDB* Vol. 8, No. 12, 2015.
 - Contrasting checkpointing model: Paris Carbone et al., [Lightweight Asynchronous Snapshots for Distributed Dataflows](https://arxiv.org/abs/1506.08603) (Apache Flink, 2015).
 - Backing stores: [Bigtable (OSDI ’06)](https://static.googleusercontent.com/media/research.google.com/en//archive/bigtable-osdi06.pdf) and [Spanner (OSDI ’12)](https://static.googleusercontent.com/media/research.google.com/en//archive/spanner-osdi2012.pdf).
